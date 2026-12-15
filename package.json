@@ -1,0 +1,11 @@
+{
+  "name": "com.siphome.rts-pathfinding",
+  "version": "0.1.0",
+  "displayName": "RTS Pathfinding",
+  "description": "Grid A* and crowd avoidance pathfinding system for RTS games.",
+  "unity": "6000.0",
+  "author": {
+    "name": "Siphoin",
+    "email": "maxkosolapov01@gmail.com"
+  }
+}
