@@ -10,10 +10,10 @@ MonoBehaviour:
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: c66a0119b4cca7a418e56fde86958c22, type: 3}
-  m_Name: Knight_2x2
+  m_Name: Footman_1x1
   m_EditorClassIdentifier: Siphome.RtsPathfinding::Siphome.RtsPathfinding.Components.RtsUnitProfile
-  _footprintSize: 2
-  _collisionRadius: 0.45
-  _moveSpeed: 5.5
-  _visualTurnDegreesPerSecond: 420
+  _footprintSize: 1
+  _collisionRadius: 0.23
+  _moveSpeed: 5.2
+  _visualTurnDegreesPerSecond: 520
   _isKinematic: 0
