@@ -285,6 +285,54 @@ namespace Siphome.RtsPathfinding
         }
 
         /// <summary>
+        /// Checks whether a building footprint fits on walkable cells and optionally verifies no agents occupy the site.
+        /// </summary>
+        /// <param name="minCell">Bottom-left grid coordinate.</param>
+        /// <param name="sizeX">Building width in cells.</param>
+        /// <param name="sizeY">Building height in cells.</param>
+        /// <param name="checkOccupyingAgents">If true, rejects placement when any agent overlaps the footprint.</param>
+        /// <param name="ignoreAgentId">Optional agent ID allowed on the site (e.g. the builder).</param>
+        /// <returns>True if the site is clear for placement; otherwise false.</returns>
+        public bool CanPlaceBuilding(
+            GridCoord minCell,
+            int sizeX,
+            int sizeY,
+            bool checkOccupyingAgents,
+            int ignoreAgentId = -1)
+        {
+            if (!CanPlaceBuilding(minCell, sizeX, sizeY))
+            {
+                return false;
+            }
+
+            if (!checkOccupyingAgents)
+            {
+                return true;
+            }
+
+            GetFootprintAabb(minCell, sizeX, sizeY, out Vector2 aabbMin, out Vector2 aabbMax);
+            Span<int> hit = stackalloc int[1];
+            return _simulator.QueryAgentsInAabbRange(aabbMin, aabbMax, maxEdgeDistance: 0f, hit, excludeAgentId: ignoreAgentId) == 0;
+        }
+
+        /// <summary>
+        /// Orders a single agent to approach a rectangular grid footprint (including an unbuilt blueprint site)
+        /// within <paramref name="approachRange"/> of its outer edge.
+        /// </summary>
+        /// <param name="agentId">Builder or attacker agent identifier.</param>
+        /// <param name="minCell">Bottom-left grid coordinate of the site.</param>
+        /// <param name="sizeX">Site width in cells.</param>
+        /// <param name="sizeY">Site height in cells.</param>
+        /// <param name="approachRange">Desired stop distance outside the site's perimeter.</param>
+        /// <returns>True if a valid approach order was assigned.</returns>
+        public bool OrderApproachFootprint(int agentId, GridCoord minCell, int sizeX, int sizeY, float approachRange = 0.35f)
+        {
+            Span<int> single = stackalloc int[1];
+            single[0] = agentId;
+            return OrderApproachFootprint(single, minCell, sizeX, sizeY, approachRange);
+        }
+
+        /// <summary>
         /// Registers a new crowd agent at the given world position with an optional discrete footprint size.
         /// </summary>
         /// <param name="worldPosition">Initial world-space position.</param>
@@ -878,6 +926,175 @@ namespace Siphome.RtsPathfinding
         {
             EnsureInitialized();
             _grid.SetStructureFootprint(minX, minY, sizeX, sizeY, occupy);
+        }
+
+        /// <summary>
+        /// Queries all active agents within <paramref name="radius"/> of a world-space point (XZ plane) without allocations.
+        /// </summary>
+        /// <param name="worldCenter">World-space query center.</param>
+        /// <param name="radius">Query radius.</param>
+        /// <param name="results">Caller-owned buffer receiving agent IDs.</param>
+        /// <param name="excludeAgentId">Optional agent ID to exclude (-1 for none).</param>
+        /// <returns>Number of matching agent IDs written into <paramref name="results"/>.</returns>
+        public int QueryAgentsInRadius(Vector3 worldCenter, float radius, Span<int> results, int excludeAgentId = -1)
+        {
+            if (!_initialized)
+            {
+                return 0;
+            }
+
+            return _simulator.QueryAgentsInRadius(new Vector2(worldCenter.x, worldCenter.z), radius, results, excludeAgentId);
+        }
+
+        /// <summary>
+        /// Finds the closest active agent to a world-space point (XZ plane).
+        /// </summary>
+        /// <param name="worldCenter">World-space query center.</param>
+        /// <param name="maxRadius">Maximum search radius.</param>
+        /// <param name="closestAgentId">Found agent ID, or -1 if none.</param>
+        /// <param name="edgeDistance">Gap to the agent's collision edge.</param>
+        /// <param name="excludeAgentId">Optional agent ID to exclude (-1 for none).</param>
+        /// <returns>True if an agent was found; otherwise false.</returns>
+        public bool TryGetClosestAgent(
+            Vector3 worldCenter,
+            float maxRadius,
+            out int closestAgentId,
+            out float edgeDistance,
+            int excludeAgentId = -1)
+        {
+            closestAgentId = -1;
+            edgeDistance = 0f;
+
+            if (!_initialized)
+            {
+                return false;
+            }
+
+            return _simulator.TryGetClosestAgent(
+                new Vector2(worldCenter.x, worldCenter.z),
+                maxRadius,
+                out closestAgentId,
+                out edgeDistance,
+                excludeAgentId);
+        }
+
+        /// <summary>
+        /// Checks whether <paramref name="agentId"/> is contacting any blocked terrain, building, or map boundary cell.
+        /// </summary>
+        /// <param name="agentId">Agent identifier.</param>
+        /// <param name="hitCell">Nearest contacting blocked cell coordinate.</param>
+        /// <param name="tolerance">Extra contact margin beyond the agent's radius.</param>
+        /// <returns>True if touching a blocked cell; otherwise false.</returns>
+        public bool IsAgentTouchingObstacle(int agentId, out GridCoord hitCell, float tolerance = 0.05f)
+        {
+            if (!_initialized)
+            {
+                hitCell = default;
+                return false;
+            }
+
+            return _simulator.IsAgentTouchingBlockedCell(_grid, agentId, tolerance, out hitCell);
+        }
+
+        /// <summary>
+        /// Checks whether <paramref name="agentId"/> is within <paramref name="maxEdgeDistance"/> of <paramref name="building"/>'s outer wall.
+        /// </summary>
+        /// <param name="agentId">Agent identifier.</param>
+        /// <param name="building">Target building component.</param>
+        /// <param name="maxEdgeDistance">Allowed gap from agent edge to building wall (e.g. 0.35m melee, 5m ranged).</param>
+        /// <returns>True if within range; otherwise false.</returns>
+        public bool IsAgentInBuildingRange(int agentId, RtsBuildingComponent building, float maxEdgeDistance)
+        {
+            if (!_initialized || building == null)
+            {
+                return false;
+            }
+
+            GridCoord minCell = building.ComputeMinCell(_grid);
+            return IsAgentInFootprintRange(agentId, minCell, building.SizeX, building.SizeY, maxEdgeDistance);
+        }
+
+        /// <summary>
+        /// Checks whether <paramref name="agentId"/> is within <paramref name="maxEdgeDistance"/> of a rectangular grid footprint.
+        /// </summary>
+        /// <param name="agentId">Agent identifier.</param>
+        /// <param name="minCell">Bottom-left footprint coordinate.</param>
+        /// <param name="sizeX">Footprint width in cells.</param>
+        /// <param name="sizeY">Footprint height in cells.</param>
+        /// <param name="maxEdgeDistance">Allowed gap from agent edge to footprint edge.</param>
+        /// <returns>True if within range; otherwise false.</returns>
+        public bool IsAgentInFootprintRange(int agentId, GridCoord minCell, int sizeX, int sizeY, float maxEdgeDistance)
+        {
+            if (!_initialized || sizeX <= 0 || sizeY <= 0)
+            {
+                return false;
+            }
+
+            GetFootprintAabb(minCell, sizeX, sizeY, out Vector2 aabbMin, out Vector2 aabbMax);
+            return _simulator.IsAgentInAabbRange(agentId, aabbMin, aabbMax, maxEdgeDistance);
+        }
+
+        /// <summary>
+        /// Returns the edge-to-wall distance from <paramref name="agentId"/> to <paramref name="building"/>.
+        /// </summary>
+        /// <param name="agentId">Agent identifier.</param>
+        /// <param name="building">Target building component.</param>
+        /// <returns>Distance in world units (0 or negative if touching).</returns>
+        public float GetDistanceToBuildingEdge(int agentId, RtsBuildingComponent building)
+        {
+            if (!_initialized || building == null)
+            {
+                return float.MaxValue;
+            }
+
+            GridCoord minCell = building.ComputeMinCell(_grid);
+            GetFootprintAabb(minCell, building.SizeX, building.SizeY, out Vector2 aabbMin, out Vector2 aabbMax);
+            return _simulator.GetDistanceToAabbEdge(agentId, aabbMin, aabbMax);
+        }
+
+        /// <summary>
+        /// Queries all agents within <paramref name="range"/> of <paramref name="building"/>'s outer walls (e.g. tower aggro or aura).
+        /// </summary>
+        /// <param name="building">Target building component.</param>
+        /// <param name="range">Range outside the building walls.</param>
+        /// <param name="results">Caller-owned span populated with matching agent IDs.</param>
+        /// <returns>Number of agent IDs written into <paramref name="results"/>.</returns>
+        public int QueryAgentsNearBuilding(RtsBuildingComponent building, float range, Span<int> results)
+        {
+            if (!_initialized || building == null)
+            {
+                return 0;
+            }
+
+            GridCoord minCell = building.ComputeMinCell(_grid);
+            return QueryAgentsNearFootprint(minCell, building.SizeX, building.SizeY, range, results);
+        }
+
+        /// <summary>
+        /// Queries all agents within <paramref name="range"/> of a rectangular grid footprint.
+        /// </summary>
+        /// <param name="minCell">Bottom-left footprint coordinate.</param>
+        /// <param name="sizeX">Footprint width in cells.</param>
+        /// <param name="sizeY">Footprint height in cells.</param>
+        /// <param name="range">Range outside the footprint edges.</param>
+        /// <param name="results">Caller-owned span populated with matching agent IDs.</param>
+        /// <returns>Number of agent IDs written into <paramref name="results"/>.</returns>
+        public int QueryAgentsNearFootprint(GridCoord minCell, int sizeX, int sizeY, float range, Span<int> results)
+        {
+            if (!_initialized || sizeX <= 0 || sizeY <= 0)
+            {
+                return 0;
+            }
+
+            GetFootprintAabb(minCell, sizeX, sizeY, out Vector2 aabbMin, out Vector2 aabbMax);
+            return _simulator.QueryAgentsInAabbRange(aabbMin, aabbMax, range, results);
+        }
+
+        private void GetFootprintAabb(GridCoord minCell, int sizeX, int sizeY, out Vector2 aabbMin, out Vector2 aabbMax)
+        {
+            float cellSize = _grid.CellSize;
+            aabbMin = new Vector2(_grid.Origin.x + minCell.X * cellSize, _grid.Origin.z + minCell.Y * cellSize);
+            aabbMax = aabbMin + new Vector2(sizeX * cellSize, sizeY * cellSize);
         }
 
         internal void RegisterAgentComponent(RtsAgentComponent component)

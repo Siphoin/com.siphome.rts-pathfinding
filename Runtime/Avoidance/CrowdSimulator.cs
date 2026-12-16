@@ -40,6 +40,8 @@ namespace Siphome.RtsPathfinding.Avoidance
         private Vector3 _stepOrigin;
         private float _stepDeltaTime;
 
+        private bool _spatialHashDirty = true;
+
         /// <summary>
         /// Gets the number of currently active agents in the simulation.
         /// </summary>
@@ -106,7 +108,7 @@ namespace Siphome.RtsPathfinding.Avoidance
             {
                 _maxAgentRadius = clampedRadius;
             }
-
+            _spatialHashDirty = true;
             return id;
         }
 
@@ -137,6 +139,7 @@ namespace Siphome.RtsPathfinding.Avoidance
             _idToDense[agentId] = -1;
             _freeIds[_freeTop++] = agentId;
             _activeCount--;
+            _spatialHashDirty = true;
             return true;
         }
 
@@ -263,6 +266,7 @@ namespace Siphome.RtsPathfinding.Avoidance
             int denseIndex = _idToDense[agentId];
             _agents[denseIndex].Position = position;
             _agents[denseIndex].Velocity = Vector2.zero;
+            _spatialHashDirty = true;
         }
 
         /// <summary>
@@ -293,11 +297,12 @@ namespace Siphome.RtsPathfinding.Avoidance
 
             RebuildSpatialHash();
             _parallelRunner.Run(_activeCount, ParallelThreshold, _steerRangeCallback);
-            IntegratePositions(deltaTime);
+            IntegratePositions(deltaTime);  
             ResolveCollisions();
 
             _stepGrid = null;
             _stepFlags = null;
+            _spatialHashDirty = true;
         }
 
         private void RebuildSpatialHash()
@@ -309,6 +314,8 @@ namespace Siphome.RtsPathfinding.Avoidance
             {
                 _spatialHash.Insert(i, _agents[i].Position);
             }
+
+            _spatialHashDirty = false;
         }
 
         private void ComputeSteeredVelocitiesRange(int startIndex, int endIndex)
@@ -782,6 +789,366 @@ namespace Siphome.RtsPathfinding.Avoidance
             _agents[_idToDense[agentId]].DesiredFacing = sqrMag > 1e-4f
                 ? facing / Mathf.Sqrt(sqrMag)
                 : Vector2.zero;
+        }
+
+        /// <summary>
+        /// Queries all active agents whose collision circles overlap the specified circle.
+        /// </summary>
+        /// <param name="center">Planar XZ query center.</param>
+        /// <param name="radius">Query radius in world units.</param>
+        /// <param name="results">Caller-owned span populated with matching agent IDs.</param>
+        /// <param name="excludeAgentId">Optional agent ID to exclude from results (-1 for none).</param>
+        /// <param name="includeAgentRadius">If true, tests edge-to-circle overlap (radius + other.Radius); otherwise tests centers.</param>
+        /// <returns>Number of agent IDs written into <paramref name="results"/>.</returns>
+        public int QueryAgentsInRadius(
+            Vector2 center,
+            float radius,
+            Span<int> results,
+            int excludeAgentId = -1,
+            bool includeAgentRadius = true)
+        {
+            if (results.Length == 0 || radius < 0f || _activeCount == 0)
+            {
+                return 0;
+            }
+
+            EnsureSpatialHashUpToDate();
+
+            int excludeDense = IsValidAgent(excludeAgentId) ? _idToDense[excludeAgentId] : -1;
+            float searchRadius = includeAgentRadius ? radius + _maxAgentRadius : radius;
+            _spatialHash.GetQueryBounds(center, searchRadius, out int minX, out int maxX, out int minY, out int maxY);
+
+            int found = 0;
+            for (int cy = minY; cy <= maxY; cy++)
+            {
+                for (int cx = minX; cx <= maxX; cx++)
+                {
+                    int other = _spatialHash.GetBucketHead(cx, cy);
+                    while (other != -1)
+                    {
+                        if (other != excludeDense && _spatialHash.MatchesCell(other, cx, cy))
+                        {
+                            float effectiveRadius = includeAgentRadius ? radius + _agents[other].Radius : radius;
+                            Vector2 diff = _agents[other].Position - center;
+                            if (diff.sqrMagnitude <= effectiveRadius * effectiveRadius)
+                            {
+                                results[found++] = _denseToId[other];
+                                if (found == results.Length)
+                                {
+                                    return found;
+                                }
+                            }
+                        }
+
+                        other = _spatialHash.GetNext(other);
+                    }
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>
+        /// Finds all other agents currently touching or within <paramref name="extraRange"/> of <paramref name="agentId"/>'s collision edge.
+        /// </summary>
+        /// <param name="agentId">Source agent identifier.</param>
+        /// <param name="extraRange">Extra distance beyond combined radii (e.g. 0.05f for physical contact, or weapon range).</param>
+        /// <param name="results">Caller-owned span populated with matching agent IDs.</param>
+        /// <returns>Number of neighbor agent IDs written into <paramref name="results"/>.</returns>
+        public int QueryTouchingAgents(int agentId, float extraRange, Span<int> results)
+        {
+            if (!IsValidAgent(agentId))
+            {
+                return 0;
+            }
+
+            CrowdAgent self = _agents[_idToDense[agentId]];
+            return QueryAgentsInRadius(
+                self.Position,
+                self.Radius + Mathf.Max(0f, extraRange),
+                results,
+                excludeAgentId: agentId,
+                includeAgentRadius: true);
+        }
+
+        /// <summary>
+        /// Finds the closest active agent to <paramref name="center"/> within <paramref name="maxRadius"/>.
+        /// </summary>
+        /// <param name="center">Planar XZ query center.</param>
+        /// <param name="maxRadius">Maximum search radius.</param>
+        /// <param name="closestAgentId">Identifier of the closest agent, or -1 if none found.</param>
+        /// <param name="edgeDistance">Distance from <paramref name="center"/> to the agent's collision edge (negative if overlapping).</param>
+        /// <param name="excludeAgentId">Optional agent ID to exclude (-1 for none).</param>
+        /// <param name="includeAgentRadius">If true, measures and filters against agent collision edges.</param>
+        /// <returns>True if an agent was found within range; otherwise false.</returns>
+        public bool TryGetClosestAgent(
+            Vector2 center,
+            float maxRadius,
+            out int closestAgentId,
+            out float edgeDistance,
+            int excludeAgentId = -1,
+            bool includeAgentRadius = true)
+        {
+            closestAgentId = -1;
+            edgeDistance = 0f;
+
+            if (maxRadius < 0f || _activeCount == 0)
+            {
+                return false;
+            }
+
+            EnsureSpatialHashUpToDate();
+
+            int excludeDense = IsValidAgent(excludeAgentId) ? _idToDense[excludeAgentId] : -1;
+            float searchRadius = includeAgentRadius ? maxRadius + _maxAgentRadius : maxRadius;
+            _spatialHash.GetQueryBounds(center, searchRadius, out int minX, out int maxX, out int minY, out int maxY);
+
+            float bestMetric = float.MaxValue;
+            for (int cy = minY; cy <= maxY; cy++)
+            {
+                for (int cx = minX; cx <= maxX; cx++)
+                {
+                    int other = _spatialHash.GetBucketHead(cx, cy);
+                    while (other != -1)
+                    {
+                        if (other != excludeDense && _spatialHash.MatchesCell(other, cx, cy))
+                        {
+                            float otherRadius = includeAgentRadius ? _agents[other].Radius : 0f;
+                            float effectiveRadius = maxRadius + otherRadius;
+                            Vector2 diff = _agents[other].Position - center;
+                            float distSq = diff.sqrMagnitude;
+
+                            if (distSq <= effectiveRadius * effectiveRadius)
+                            {
+                                float metric = Mathf.Sqrt(distSq) - otherRadius;
+                                if (metric < bestMetric)
+                                {
+                                    bestMetric = metric;
+                                    closestAgentId = _denseToId[other];
+                                }
+                            }
+                        }
+
+                        other = _spatialHash.GetNext(other);
+                    }
+                }
+            }
+
+            if (closestAgentId < 0)
+            {
+                return false;
+            }
+
+            edgeDistance = bestMetric;
+            return true;
+        }
+
+        /// <summary>
+        /// Checks in O(1) time whether two agents are within <paramref name="maxEdgeDistance"/> between their collision edges.
+        /// </summary>
+        /// <param name="agentIdA">First agent identifier.</param>
+        /// <param name="agentIdB">Second agent identifier.</param>
+        /// <param name="maxEdgeDistance">Maximum allowed gap between collision edges.</param>
+        /// <returns>True if both agents are valid and within range; otherwise false.</returns>
+        public bool AreAgentsInRange(int agentIdA, int agentIdB, float maxEdgeDistance)
+        {
+            if (!IsValidAgent(agentIdA) || !IsValidAgent(agentIdB) || maxEdgeDistance < 0f)
+            {
+                return false;
+            }
+
+            CrowdAgent a = _agents[_idToDense[agentIdA]];
+            CrowdAgent b = _agents[_idToDense[agentIdB]];
+            float maxCenterDist = a.Radius + b.Radius + maxEdgeDistance;
+            return (a.Position - b.Position).sqrMagnitude <= maxCenterDist * maxCenterDist;
+        }
+
+        /// <summary>
+        /// Queries all active agents whose collision circles are within <paramref name="maxEdgeDistance"/>
+        /// of an axis-aligned world XZ rectangle (e.g. a building footprint).
+        /// </summary>
+        /// <param name="aabbMin">Minimum XZ corner of the structure AABB.</param>
+        /// <param name="aabbMax">Maximum XZ corner of the structure AABB.</param>
+        /// <param name="maxEdgeDistance">Maximum allowed gap from agent edge to the rectangle edge.</param>
+        /// <param name="results">Caller-owned span populated with matching agent IDs.</param>
+        /// <param name="excludeAgentId">Optional agent ID to exclude (-1 for none).</param>
+        /// <returns>Number of agent IDs written into <paramref name="results"/>.</returns>
+        public int QueryAgentsInAabbRange(
+            Vector2 aabbMin,
+            Vector2 aabbMax,
+            float maxEdgeDistance,
+            Span<int> results,
+            int excludeAgentId = -1)
+        {
+            if (results.Length == 0 || maxEdgeDistance < 0f || _activeCount == 0)
+            {
+                return 0;
+            }
+
+            EnsureSpatialHashUpToDate();
+
+            int excludeDense = IsValidAgent(excludeAgentId) ? _idToDense[excludeAgentId] : -1;
+            _spatialHash.GetQueryBoundsForAabb(aabbMin, aabbMax, maxEdgeDistance + _maxAgentRadius, out int minX, out int maxX, out int minY, out int maxY);
+
+            int found = 0;
+            for (int cy = minY; cy <= maxY; cy++)
+            {
+                for (int cx = minX; cx <= maxX; cx++)
+                {
+                    int other = _spatialHash.GetBucketHead(cx, cy);
+                    while (other != -1)
+                    {
+                        if (other != excludeDense && _spatialHash.MatchesCell(other, cx, cy))
+                        {
+                            CrowdAgent agent = _agents[other];
+                            float closestX = Mathf.Clamp(agent.Position.x, aabbMin.x, aabbMax.x);
+                            float closestY = Mathf.Clamp(agent.Position.y, aabbMin.y, aabbMax.y);
+                            float dx = agent.Position.x - closestX;
+                            float dy = agent.Position.y - closestY;
+                            float maxCenterDist = agent.Radius + maxEdgeDistance;
+
+                            if (dx * dx + dy * dy <= maxCenterDist * maxCenterDist)
+                            {
+                                results[found++] = _denseToId[other];
+                                if (found == results.Length)
+                                {
+                                    return found;
+                                }
+                            }
+                        }
+
+                        other = _spatialHash.GetNext(other);
+                    }
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>
+        /// Checks in O(1) time whether <paramref name="agentId"/> is within <paramref name="maxEdgeDistance"/>
+        /// of an axis-aligned XZ rectangle (e.g. melee or ranged attack check against a building).
+        /// </summary>
+        /// <param name="agentId">Agent identifier.</param>
+        /// <param name="aabbMin">Minimum XZ corner of the structure AABB.</param>
+        /// <param name="aabbMax">Maximum XZ corner of the structure AABB.</param>
+        /// <param name="maxEdgeDistance">Maximum allowed gap from the agent edge to the rectangle edge.</param>
+        /// <returns>True if valid and within range; otherwise false.</returns>
+        public bool IsAgentInAabbRange(int agentId, Vector2 aabbMin, Vector2 aabbMax, float maxEdgeDistance)
+        {
+            if (!IsValidAgent(agentId) || maxEdgeDistance < 0f)
+            {
+                return false;
+            }
+
+            CrowdAgent agent = _agents[_idToDense[agentId]];
+            float closestX = Mathf.Clamp(agent.Position.x, aabbMin.x, aabbMax.x);
+            float closestY = Mathf.Clamp(agent.Position.y, aabbMin.y, aabbMax.y);
+            float dx = agent.Position.x - closestX;
+            float dy = agent.Position.y - closestY;
+            float maxCenterDist = agent.Radius + maxEdgeDistance;
+            return dx * dx + dy * dy <= maxCenterDist * maxCenterDist;
+        }
+
+        /// <summary>
+        /// Computes the signed edge distance from <paramref name="agentId"/>'s collision circle to an axis-aligned XZ rectangle.
+        /// </summary>
+        /// <param name="agentId">Agent identifier.</param>
+        /// <param name="aabbMin">Minimum XZ corner of the rectangle.</param>
+        /// <param name="aabbMax">Maximum XZ corner of the rectangle.</param>
+        /// <returns>Distance in world units (0 or negative if touching/overlapping; <see cref="float.MaxValue"/> if invalid ID).</returns>
+        public float GetDistanceToAabbEdge(int agentId, Vector2 aabbMin, Vector2 aabbMax)
+        {
+            if (!IsValidAgent(agentId))
+            {
+                return float.MaxValue;
+            }
+
+            CrowdAgent agent = _agents[_idToDense[agentId]];
+            float closestX = Mathf.Clamp(agent.Position.x, aabbMin.x, aabbMax.x);
+            float closestY = Mathf.Clamp(agent.Position.y, aabbMin.y, aabbMax.y);
+            float dx = agent.Position.x - closestX;
+            float dy = agent.Position.y - closestY;
+            return Mathf.Sqrt(dx * dx + dy * dy) - agent.Radius;
+        }
+
+        /// <summary>
+        /// Checks whether <paramref name="agentId"/> is touching or overlapping any blocked obstacle cell or map boundary in <paramref name="grid"/>.
+        /// </summary>
+        /// <param name="grid">Navigation grid.</param>
+        /// <param name="agentId">Agent identifier.</param>
+        /// <param name="tolerance">Extra contact margin beyond the agent's collision radius.</param>
+        /// <param name="closestBlockedCell">Coordinate of the nearest contacting blocked cell if true.</param>
+        /// <returns>True if contacting a blocked cell or map border; otherwise false.</returns>
+        public bool IsAgentTouchingBlockedCell(IGridMap grid, int agentId, float tolerance, out GridCoord closestBlockedCell)
+        {
+            closestBlockedCell = default;
+            if (grid == null || !IsValidAgent(agentId))
+            {
+                return false;
+            }
+
+            CrowdAgent agent = _agents[_idToDense[agentId]];
+            Vector3 origin = grid.Origin;
+            float cellSize = grid.CellSize;
+            float invCell = 1f / cellSize;
+
+            float checkRadius = agent.Radius + Mathf.Max(0f, tolerance);
+            float bestDistSq = checkRadius * checkRadius;
+            bool hit = false;
+
+            int centerX = Mathf.FloorToInt((agent.Position.x - origin.x) * invCell);
+            int centerY = Mathf.FloorToInt((agent.Position.y - origin.z) * invCell);
+            int span = Mathf.Max(1, Mathf.CeilToInt(checkRadius * invCell));
+
+            CellFlags[] flags = grid is GridMap concrete ? concrete.FlagsBuffer : null;
+            int width = grid.Width;
+            int height = grid.Height;
+
+            for (int y = centerY - span; y <= centerY + span; y++)
+            {
+                int rowOffset = y * width;
+                for (int x = centerX - span; x <= centerX + span; x++)
+                {
+                    bool walkable = (uint)x < (uint)width && (uint)y < (uint)height &&
+                                    (flags != null
+                                        ? (flags[rowOffset + x] & CellFlags.ImpassableMask) == CellFlags.None
+                                        : grid.IsWalkable(x, y));
+
+                    if (walkable)
+                    {
+                        continue;
+                    }
+
+                    float minX = origin.x + x * cellSize;
+                    float maxX = minX + cellSize;
+                    float minZ = origin.z + y * cellSize;
+                    float maxZ = minZ + cellSize;
+
+                    float closestX = Mathf.Clamp(agent.Position.x, minX, maxX);
+                    float closestZ = Mathf.Clamp(agent.Position.y, minZ, maxZ);
+                    float dx = agent.Position.x - closestX;
+                    float dy = agent.Position.y - closestZ;
+                    float distSq = dx * dx + dy * dy;
+
+                    if (distSq <= bestDistSq)
+                    {
+                        bestDistSq = distSq;
+                        closestBlockedCell = new GridCoord(x, y);
+                        hit = true;
+                    }
+                }
+            }
+
+            return hit;
+        }
+
+        private void EnsureSpatialHashUpToDate()
+        {
+            if (_spatialHashDirty)
+            {
+                RebuildSpatialHash();
+            }
         }
     }
 }

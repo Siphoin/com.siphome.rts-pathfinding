@@ -136,6 +136,31 @@ namespace Siphome.RtsPathfinding.Avoidance
             return _next[agentDenseIndex];
         }
 
+        /// <summary>
+        /// Computes inclusive cell bounds covering an axis-aligned bounding box expanded by <paramref name="padding"/>.
+        /// </summary>
+        /// <param name="aabbMin">Minimum XZ corner of the box.</param>
+        /// <param name="aabbMax">Maximum XZ corner of the box.</param>
+        /// <param name="padding">Outward expansion radius.</param>
+        /// <param name="minX">Output minimum hash cell X.</param>
+        /// <param name="maxX">Output maximum hash cell X.</param>
+        /// <param name="minY">Output minimum hash cell Y.</param>
+        /// <param name="maxY">Output maximum hash cell Y.</param>
+        public void GetQueryBoundsForAabb(
+            Vector2 aabbMin,
+            Vector2 aabbMax,
+            float padding,
+            out int minX,
+            out int maxX,
+            out int minY,
+            out int maxY)
+        {
+            minX = Mathf.FloorToInt((aabbMin.x - padding) * _inverseCellSize);
+            maxX = Mathf.FloorToInt((aabbMax.x + padding) * _inverseCellSize);
+            minY = Mathf.FloorToInt((aabbMin.y - padding) * _inverseCellSize);
+            maxY = Mathf.FloorToInt((aabbMax.y + padding) * _inverseCellSize);
+        }
+
         private static int HashCell(int cellX, int cellY)
         {
             unchecked
