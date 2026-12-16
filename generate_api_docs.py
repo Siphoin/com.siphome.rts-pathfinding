@@ -1,5 +1,11 @@
+#!/usr/bin/env python3
 import argparse
+import json
+import os
 import re
+import shutil
+import stat
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -42,6 +48,23 @@ def xml_node_to_md(node: ET.Element | None) -> str:
             parts.append(child.tail)
 
     return clean_inline_ws("".join(parts))
+
+
+def fallback_clean_xml_fragment(fragment: str) -> str:
+    fragment = re.sub(
+        r'<(?:see|seealso)\s+(?:cref|langword|href)="([^"]+)"\s*/?>',
+        lambda m: f"`{re.sub(r'^[A-Z]:', '', m.group(1))}`",
+        fragment,
+    )
+    fragment = re.sub(
+        r'<(?:paramref|typeparamref)\s+name="([^"]+)"\s*/?>',
+        r"`\1`",
+        fragment,
+    )
+    fragment = re.sub(r"<c>(.*?)</c>", r"`\1`", fragment, flags=re.DOTALL)
+    fragment = re.sub(r"</?para\s*/?>", "\n\n", fragment)
+    fragment = re.sub(r"<[^>]+>", "", fragment)
+    return clean_inline_ws(fragment)
 
 
 def parse_xml_doc(xml_lines: list[str]) -> dict:
@@ -89,12 +112,33 @@ def parse_xml_doc(xml_lines: list[str]) -> dict:
                 "desc": xml_node_to_md(ex_node),
             })
     except ET.ParseError:
-        joined = " ".join(xml_lines)
-        m = re.search(r"<summary>(.*?)</summary>", joined, re.DOTALL)
-        if m:
-            result["summary"] = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m.group(1))).strip()
-        elif "<inheritdoc" in joined:
+        joined = "\n".join(xml_lines)
+        if "<inheritdoc" in joined:
             result["inheritdoc"] = True
+
+        for key in ("summary", "remarks", "returns", "value", "example"):
+            m = re.search(rf"<{key}>(.*?)</{key}>", joined, re.DOTALL)
+            if m:
+                result[key] = fallback_clean_xml_fragment(m.group(1))
+
+        for m in re.finditer(r'<param\s+name="([^"]+)">(.*?)</param>', joined, re.DOTALL):
+            result["params"].append({
+                "name": m.group(1),
+                "desc": fallback_clean_xml_fragment(m.group(2)),
+            })
+
+        for m in re.finditer(r'<typeparam\s+name="([^"]+)">(.*?)</typeparam>', joined, re.DOTALL):
+            result["typeparams"].append({
+                "name": m.group(1),
+                "desc": fallback_clean_xml_fragment(m.group(2)),
+            })
+
+        for m in re.finditer(r'<exception\s+cref="([^"]+)">(.*?)</exception>', joined, re.DOTALL):
+            cref = re.sub(r"^[A-Z]:", "", m.group(1))
+            result["exceptions"].append({
+                "type": cref,
+                "desc": fallback_clean_xml_fragment(m.group(2)),
+            })
 
     return result
 
@@ -102,8 +146,22 @@ def parse_xml_doc(xml_lines: list[str]) -> dict:
 def parse_parameter_types(signature: str) -> dict[str, str]:
     param_map: dict[str, str] = {}
     open_idx = signature.find("(")
-    close_idx = signature.rfind(")")
-    if open_idx < 0 or close_idx <= open_idx + 1:
+    if open_idx < 0:
+        return param_map
+
+    depth = 0
+    close_idx = -1
+    for idx in range(open_idx, len(signature)):
+        ch = signature[idx]
+        if ch in "<([":
+            depth += 1
+        elif ch in ">)]":
+            depth -= 1
+            if depth == 0 and ch == ")":
+                close_idx = idx
+                break
+
+    if close_idx <= open_idx + 1:
         return param_map
 
     param_str = signature[open_idx + 1 : close_idx]
@@ -194,6 +252,35 @@ def strip_line_comment(line: str) -> str:
     return line
 
 
+def strip_top_level_initializer(decl: str) -> str:
+    depth = 0
+    in_str = False
+    escape = False
+    for idx, ch in enumerate(decl):
+        if escape:
+            escape = False
+            continue
+        if ch == "\\" and in_str:
+            escape = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if in_str:
+            continue
+        if ch in "<([":
+            depth += 1
+        elif ch in ">)]":
+            depth = max(0, depth - 1)
+        elif ch == "=" and depth == 0:
+            prev_ch = decl[idx - 1] if idx > 0 else ""
+            next_ch = decl[idx + 1] if idx + 1 < len(decl) else ""
+            if next_ch in ("=", ">") or prev_ch in ("!", "<", ">", "="):
+                continue
+            return decl[:idx].strip()
+    return decl.strip()
+
+
 def process_file(cs_file: Path, repo_root: Path) -> str:
     lines = cs_file.read_text(encoding="utf-8-sig").splitlines()
     xml_buffer: list[str] = []
@@ -223,7 +310,12 @@ def process_file(cs_file: Path, repo_root: Path) -> str:
             i += 1
             continue
 
-        if trimmed.startswith("[") and trimmed.endswith("]"):
+        if trimmed.startswith("["):
+            bracket_depth = trimmed.count("[") - trimmed.count("]")
+            while bracket_depth > 0 and (i + 1) < len(lines):
+                i += 1
+                next_attr = strip_line_comment(lines[i].strip()).strip()
+                bracket_depth += next_attr.count("[") - next_attr.count("]")
             i += 1
             continue
 
@@ -260,11 +352,14 @@ def process_file(cs_file: Path, repo_root: Path) -> str:
             i += 1
             continue
 
-        type_match = re.match(r"^(public|internal|private|protected)\s+.*\b(class|struct|interface|enum)\s+", trimmed)
+        type_match = re.match(
+            r"^(?:(?:public|internal|private|protected|static|sealed|abstract|readonly|partial|ref)\s+)*\b(class|struct|interface|enum)\s+",
+            trimmed,
+        )
         if type_match:
-            is_public_type = trimmed.startswith("public ")
-            is_enum_type = re.search(r"\benum\s+", trimmed) is not None
-            is_interface_type = re.search(r"\binterface\s+", trimmed) is not None
+            is_public_type = re.search(r"\bpublic\b", trimmed) is not None
+            is_enum_type = type_match.group(1) == "enum"
+            is_interface_type = type_match.group(1) == "interface"
 
             sig_lines = [trimmed]
             acc_open = open_braces
@@ -311,9 +406,13 @@ def process_file(cs_file: Path, repo_root: Path) -> str:
             and current_type["is_public"]
             and current_type["is_interface"]
             and not trimmed.startswith(("{", "}"))
-            and not re.match(r"^(private|internal|protected)\s+", trimmed)
+            and not re.match(r"^(private|internal|protected)\b", trimmed)
         )
-        is_public_member = is_member_level and current_type["is_public"] and trimmed.startswith("public ")
+        is_public_member = (
+            is_member_level
+            and current_type["is_public"]
+            and re.match(r"^(?:(?:public|static|virtual|override|abstract|sealed|readonly|extern|unsafe|new|async|partial|const)\s+)*\bpublic\b", trimmed) is not None
+        )
 
         if is_public_member or is_interface_member:
             sig_lines = [trimmed]
@@ -330,6 +429,7 @@ def process_file(cs_file: Path, repo_root: Path) -> str:
             full_sig = " ".join(sig_lines)
             doc_info = parse_xml_doc(xml_buffer)
 
+            has_arrow = "=>" in full_sig
             before_body = re.sub(r"\s*\{.*$", "", full_sig)
             before_body = re.sub(r"\s*=>.*$", "", before_body)
             before_body = re.sub(r";.*$", "", before_body)
@@ -337,24 +437,37 @@ def process_file(cs_file: Path, repo_root: Path) -> str:
             before_body = re.sub(r"\(\s+", "(", before_body)
             before_body = re.sub(r"\s+\)", ")", before_body)
 
-            kind = "Field"
-            display_sig = before_body
+            header_only = strip_top_level_initializer(before_body)
 
-            if "(" in before_body and "=" not in before_body.split("(")[0]:
-                tokens_before_paren = before_body[: before_body.index("(")].strip().split()
-                if len(tokens_before_paren) == 2 and tokens_before_paren[0] == "public":
-                    kind = "Constructor"
+            if re.search(r"\bevent\b", header_only):
+                kind = "Event"
+                display_sig = header_only
+            elif "(" in header_only:
+                before_paren = header_only[: header_only.index("(")].strip()
+                if re.search(r"\boperator\b", before_paren):
+                    kind = "Operator"
+                    display_sig = header_only
                 else:
-                    kind = "Method"
-            elif re.search(r"\{[^}]*\b(get|set|init)\b", full_sig) or "=>" in full_sig:
+                    tokens_before_paren = [
+                        t for t in before_paren.split()
+                        if t not in ("public", "private", "protected", "internal", "static", "extern", "unsafe")
+                    ]
+                    if len(tokens_before_paren) == 1:
+                        kind = "Constructor"
+                    else:
+                        kind = "Method"
+                    display_sig = header_only
+            elif re.search(r"\{[^}]*\b(get|set|init)\b", full_sig) or has_arrow:
                 kind = "Property"
                 acc_match = re.search(r"(\{[^}]*\})", full_sig)
                 if acc_match:
                     accessors = re.sub(r"\s+", " ", acc_match.group(1)).strip()
-                    display_sig = f"{before_body} {accessors}"
+                    display_sig = f"{header_only} {accessors}"
+                else:
+                    display_sig = f"{header_only} {{ get; }}"
             else:
                 kind = "Field"
-                display_sig = re.sub(r"\s*=.*$", "", before_body).strip()
+                display_sig = header_only
 
             entries.extend(format_member_entry(display_sig, kind, doc_info))
 
@@ -385,19 +498,89 @@ def process_file(cs_file: Path, repo_root: Path) -> str:
     return "\n".join(section)
 
 
+def detect_package_name(repo_root: Path) -> str:
+    pkg_json = repo_root / "package.json"
+    if pkg_json.is_file():
+        try:
+            data = json.loads(pkg_json.read_text(encoding="utf-8-sig"))
+            if isinstance(data.get("name"), str) and data["name"].strip():
+                return data["name"].strip()
+        except Exception:
+            pass
+    return repo_root.name
+
+
+def install_cli(command_name: str = "siphome-docgen") -> None:
+    script_path = Path(__file__).resolve()
+
+    if sys.platform.startswith("win"):
+        import winreg
+
+        install_dir = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "Siphome" / "DocGen"
+        install_dir.mkdir(parents=True, exist_ok=True)
+        cmd_path = install_dir / f"{command_name}.cmd"
+        cmd_content = f'@echo off\r\n"{sys.executable}" "{script_path}" %*\r\n'
+        cmd_path.write_text(cmd_content, encoding="utf-8")
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment", 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+            try:
+                current_path, reg_type = winreg.QueryValueEx(key, "Path")
+            except FileNotFoundError:
+                current_path, reg_type = "", winreg.REG_EXPAND_SZ
+
+            entries = [p.strip() for p in current_path.split(";") if p.strip()]
+            norm_install = os.path.normcase(str(install_dir))
+            if not any(os.path.normcase(p) == norm_install for p in entries):
+                entries.append(str(install_dir))
+                winreg.SetValueEx(key, "Path", 0, reg_type, ";".join(entries))
+
+            app_paths_subkey = rf"Software\Microsoft\Windows\CurrentVersion\App Paths\{command_name}.cmd"
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, app_paths_subkey) as app_key:
+                winreg.SetValueEx(app_key, "", 0, winreg.REG_SZ, str(cmd_path))
+                winreg.SetValueEx(app_key, "Path", 0, winreg.REG_SZ, str(install_dir))
+
+        print(f"Installed '{command_name}' -> {cmd_path}")
+        print(f"Registered in HKCU\\Environment\\Path and App Paths. Restart terminal to use '{command_name}'.")
+    else:
+        bin_dir = Path.home() / ".local" / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        link_path = bin_dir / command_name
+
+        current_mode = script_path.stat().st_mode
+        script_path.chmod(current_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+        if link_path.exists() or link_path.is_symlink():
+            link_path.unlink()
+        link_path.symlink_to(script_path)
+
+        path_env = os.environ.get("PATH", "")
+        print(f"Linked '{command_name}' -> {script_path} (at {link_path})")
+        if str(bin_dir) not in path_env.split(":"):
+            shell_rc = "~/.zshrc" if sys.platform == "darwin" else "~/.bashrc"
+            print(f"Note: add 'export PATH=\"$HOME/.local/bin:$PATH\"' to {shell_rc} if not already present.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--runtime-dir", default="Runtime")
     parser.add_argument("--output-file", default="docs/API_REFERENCE.md")
+    parser.add_argument("--package-name", default=None)
+    parser.add_argument("--install", action="store_true", help="Install/link CLI globally for Windows, macOS, or Linux")
+    parser.add_argument("--command-name", default="siphome-docgen")
     args = parser.parse_args()
 
+    if args.install:
+        install_cli(args.command_name)
+        return
+
     repo_root = Path.cwd()
+    pkg_name = args.package_name or detect_package_name(repo_root)
     runtime_path = repo_root / args.runtime_dir
     output_path = repo_root / args.output_file
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     header = [
-        "# API Reference — `com.siphome.rts-pathfinding`",
+        f"# API Reference — `{pkg_name}`",
         "",
         "_Auto-generated from XML documentation comments in `Runtime/`._",
         "",
@@ -411,7 +594,7 @@ def main() -> None:
 
     final_text = "\n".join(header) + "\n".join(sections)
     output_path.write_text(final_text, encoding="utf-8")
-    print(f"Generated {args.output_file} ({len(final_text)} chars).")
+    print(f"Generated {args.output_file} for {pkg_name} ({len(final_text)} chars).")
 
 
 if __name__ == "__main__":

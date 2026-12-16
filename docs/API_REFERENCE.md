@@ -107,11 +107,11 @@ Gets or sets the positional correction factor [0, 1] applied when resolving over
 Simulates local crowd avoidance, turn-rate limited steering, tangential deadlock breaking,
 and obstacle depenetration with multi-threaded hot passes and zero GC allocations.
 
-#### `public int ActiveCount` _(Property)_
+#### `public int ActiveCount { get; }` _(Property)_
 
 Gets the number of currently active agents in the simulation.
 
-#### `public CrowdAvoidanceSettings Settings` _(Property)_
+#### `public CrowdAvoidanceSettings Settings { get; }` _(Property)_
 
 Gets the active avoidance tuning settings.
 
@@ -368,23 +368,23 @@ Checks whether `agentId` is touching or overlapping any blocked obstacle cell or
 Prefab bridge component that registers a Unity GameObject as an agent in `RtsCrowdWorld`
 and synchronizes its Transform with the planar crowd simulation and baked terrain heights.
 
-#### `public int AgentId` _(Property)_
+#### `public int AgentId { get; }` _(Property)_
 
 Gets the active agent identifier inside `CrowdSimulator`, or -1 if unregistered.
 
-#### `public float CollisionRadius` _(Property)_
+#### `public float CollisionRadius { get; }` _(Property)_
 
 Gets the active collision radius resolved from `RtsUnitProfile` or local fallback fields.
 
-#### `public float MoveSpeed` _(Property)_
+#### `public float MoveSpeed { get; }` _(Property)_
 
 Gets the active move speed resolved from `RtsUnitProfile` or local fallback fields.
 
-#### `public bool IsKinematic` _(Property)_
+#### `public bool IsKinematic { get; }` _(Property)_
 
 Gets a value indicating whether this agent is immovable by neighbor pushes.
 
-#### `public int FootprintSize` _(Property)_
+#### `public int FootprintSize { get; }` _(Property)_
 
 Gets the discrete square footprint size in grid cells resolved from `RtsUnitProfile` or local fallback.
 
@@ -438,23 +438,23 @@ Prefab bridge component for interactive RTS buildings (Town Halls, Barracks, Tow
 Excluded from static terrain baking; occupies dynamic `CellFlags.BlockedStructure` cells,
 supports placement validation, grid snapping, and perimeter attack targeting.
 
-#### `public int SizeX` _(Property)_
+#### `public int SizeX { get; }` _(Property)_
 
 Gets the horizontal footprint size in grid cells.
 
-#### `public int SizeY` _(Property)_
+#### `public int SizeY { get; }` _(Property)_
 
 Gets the vertical footprint size in grid cells.
 
-#### `public bool IsTargetable` _(Property)_
+#### `public bool IsTargetable { get; }` _(Property)_
 
 Gets a value indicating whether units may approach this building's perimeter to attack or interact.
 
-#### `public float HeightOffset` _(Property)_
+#### `public float HeightOffset { get; }` _(Property)_
 
 Gets the vertical offset added to terrain surface height when snapping this building to the grid.
 
-#### `public bool IsRegistered` _(Property)_
+#### `public bool IsRegistered { get; }` _(Property)_
 
 Gets a value indicating whether this building is currently occupying cells in `RtsCrowdWorld`.
 
@@ -494,19 +494,19 @@ Computes the grid-snapped world center position (including baked terrain height)
 
 Reusable ScriptableObject defining discrete WC3-style building footprint and targeting properties.
 
-#### `public int SizeX` _(Property)_
+#### `public int SizeX { get; }` _(Property)_
 
 Gets the horizontal footprint size in grid cells (e.g. 4 for Farm, 6 for Barracks, 8 for Town Hall).
 
-#### `public int SizeY` _(Property)_
+#### `public int SizeY { get; }` _(Property)_
 
 Gets the vertical footprint size in grid cells.
 
-#### `public bool IsTargetable` _(Property)_
+#### `public bool IsTargetable { get; }` _(Property)_
 
 Gets a value indicating whether units can target this building for attack/repair perimeter approach.
 
-#### `public float DefaultMeleeApproachRange` _(Property)_
+#### `public float DefaultMeleeApproachRange { get; }` _(Property)_
 
 Gets the default melee approach range from the outer wall of this building.
 
@@ -519,15 +519,15 @@ Gets the default melee approach range from the outer wall of this building.
 Prefab bridge component for dynamic barricades and destructible obstacles that occupies
 and frees a discrete WC3-style rectangular grid footprint and tracks runtime transform movement.
 
-#### `public int SizeX` _(Property)_
+#### `public int SizeX { get; }` _(Property)_
 
 Gets the horizontal footprint size in grid cells.
 
-#### `public int SizeY` _(Property)_
+#### `public int SizeY { get; }` _(Property)_
 
 Gets the vertical footprint size in grid cells.
 
-#### `public bool IsRegistered` _(Property)_
+#### `public bool IsRegistered { get; }` _(Property)_
 
 Gets a value indicating whether this obstacle is currently registered in `RtsCrowdWorld`.
 
@@ -558,15 +558,15 @@ Computes the bottom-left grid anchor coordinate centered on this Transform's cur
 Authoring component for non-attackable static environment obstacles (rocks, ruins, fences, cliffs).
 Baked directly into `NavigationMapAsset` as `CellFlags.BlockedTerrain` with zero runtime overhead.
 
-#### `public int SizeX` _(Property)_
+#### `public int SizeX { get; }` _(Property)_
 
 Gets the horizontal static obstacle size in grid cells.
 
-#### `public int SizeY` _(Property)_
+#### `public int SizeY { get; }` _(Property)_
 
 Gets the vertical static obstacle size in grid cells.
 
-#### `public bool BakeIntoMapAsset` _(Property)_
+#### `public bool BakeIntoMapAsset { get; }` _(Property)_
 
 Gets a value indicating whether `Editor.TerrainMapBaker` bakes this obstacle into the map asset.
 
@@ -589,7 +589,7 @@ Computes the bottom-left grid coordinate centered on this obstacle's XZ position
 Drives Unity `Animator` idle and run parameters from the planar velocity
 and settled state of a sibling `RtsAgentComponent` without per-frame GC allocations.
 
-#### `public bool IsRunning` _(Property)_
+#### `public bool IsRunning { get; }` _(Property)_
 
 Gets a value indicating whether the unit is currently considered running.
 
@@ -605,23 +605,23 @@ Recomputes cached parameter hashes and scans the attached `Animator` controller.
 
 Reusable ScriptableObject defining discrete WC3-style unit navigation and movement parameters.
 
-#### `public int FootprintSize` _(Property)_
+#### `public int FootprintSize { get; }` _(Property)_
 
 Gets the discrete square pathing footprint in grid cells (e.g. 1 for Footman, 2 for Knight).
 
-#### `public float CollisionRadius` _(Property)_
+#### `public float CollisionRadius { get; }` _(Property)_
 
 Gets the local crowd avoidance collision radius in world units.
 
-#### `public float MoveSpeed` _(Property)_
+#### `public float MoveSpeed { get; }` _(Property)_
 
 Gets the maximum planar movement speed in world units per second.
 
-#### `public float VisualTurnDegreesPerSecond` _(Property)_
+#### `public float VisualTurnDegreesPerSecond { get; }` _(Property)_
 
 Gets the visual rotation speed in degrees per second.
 
-#### `public bool IsKinematic` _(Property)_
+#### `public bool IsKinematic { get; }` _(Property)_
 
 Gets a value indicating whether this unit is immovable by neighbor pushes.
 
@@ -646,15 +646,15 @@ Bitmask flags describing terrain and occupancy state of a grid cell.
 Computes and caches square clearance values for each grid cell so multi-cell units (e.g. 2x2 Knights)
 only navigate through passages wide enough for their discrete footprint.
 
-#### `public int Width` _(Property)_
+#### `public int Width { get; }` _(Property)_
 
 Gets the grid width of the cached clearance map.
 
-#### `public int Height` _(Property)_
+#### `public int Height { get; }` _(Property)_
 
 Gets the grid height of the cached clearance map.
 
-#### `public int CachedGridVersion` _(Property)_
+#### `public int CachedGridVersion { get; }` _(Property)_
 
 Gets the `IGridMap.Version` snapshot from the last clearance computation.
 
@@ -775,13 +775,13 @@ _(Inherits interface/base documentation)_
 
 _(Inherits interface/base documentation)_
 
-#### `public static bool operator` _(Field)_
+#### `public static bool operator ==(GridCoord left, GridCoord right)` _(Operator)_
 
 Checks equality between two grid coordinates.
 
 - **Returns:** True if coordinates are equal.
 
-#### `public static bool operator !` _(Field)_
+#### `public static bool operator !=(GridCoord left, GridCoord right)` _(Operator)_
 
 Checks inequality between two grid coordinates.
 
@@ -820,7 +820,7 @@ _(Inherits interface/base documentation)_
 
 _(Inherits interface/base documentation)_
 
-#### `public bool HasHeightData` _(Property)_
+#### `public bool HasHeightData { get; }` _(Property)_
 
 _(Inherits interface/base documentation)_
 
@@ -1130,31 +1130,31 @@ Samples a bilinearly interpolated terrain surface height at a world-space XZ coo
 
 Baked binary navigation map stored as a lightweight ScriptableObject asset for fast runtime loading.
 
-#### `public int Width` _(Property)_
+#### `public int Width { get; }` _(Property)_
 
 Gets the baked grid width in cells.
 
-#### `public int Height` _(Property)_
+#### `public int Height { get; }` _(Property)_
 
 Gets the baked grid height in cells.
 
-#### `public float CellSize` _(Property)_
+#### `public float CellSize { get; }` _(Property)_
 
 Gets the baked cell world size.
 
-#### `public Vector3 Origin` _(Property)_
+#### `public Vector3 Origin { get; }` _(Property)_
 
 Gets the baked world-space origin.
 
-#### `public int BlockedCellCount` _(Property)_
+#### `public int BlockedCellCount { get; }` _(Property)_
 
 Gets the number of impassable cells recorded during baking.
 
-#### `public bool HasHeightData` _(Property)_
+#### `public bool HasHeightData { get; }` _(Property)_
 
 Gets a value indicating whether heightmap samples are included.
 
-#### `public bool HasValidData` _(Property)_
+#### `public bool HasValidData { get; }` _(Property)_
 
 Gets a value indicating whether valid baked binary data is stored in this asset.
 
@@ -1316,7 +1316,7 @@ discrete cell directions adjacent to obstacles or the target cell.
 Fixed-capacity zero-GC LRU cache of reusable `FlowField` instances keyed by
 target anchor (or building footprint) and discrete unit footprint size.
 
-#### `public int Capacity` _(Property)_
+#### `public int Capacity { get; }` _(Property)_
 
 Gets the maximum number of distinct flow fields cached simultaneously.
 
@@ -1439,11 +1439,11 @@ Populates `output` using multiple simultaneous zero-cost target anchors
 
 Zero-allocation binary min-heap keyed by unique integer cell indices, supporting O(log N) priority decreases.
 
-#### `public int Count` _(Property)_
+#### `public int Count { get; }` _(Property)_
 
 Gets the number of elements currently stored in the heap.
 
-#### `public int Capacity` _(Property)_
+#### `public int Capacity { get; }` _(Property)_
 
 Gets the maximum item index capacity supported without reallocation.
 
@@ -1547,51 +1547,51 @@ with WC3-style rank-and-file formations, line-of-sight hybrid steering, multi-sq
 - `MoveToPoint = 1`
 - `SurroundAgent = 2`
 - `ApproachFootprint = 3`
-#### `public static RtsCrowdWorld Current` _(Property)_
+#### `public static RtsCrowdWorld Current { get; }` _(Property)_
 
 Gets the currently active `RtsCrowdWorld` instance for prefabs spawned without explicit injection.
 
-#### `public IGridMap Grid` _(Property)_
+#### `public IGridMap Grid { get; }` _(Property)_
 
 Gets the underlying navigation grid.
 
-#### `public NavigationMapAsset BakedMap` _(Property)_
+#### `public NavigationMapAsset BakedMap { get; }` _(Property)_
 
 Gets the optional baked navigation map asset assigned to this world.
 
-#### `public ClearanceMap Clearance` _(Property)_
+#### `public ClearanceMap Clearance { get; }` _(Property)_
 
 Gets the cached clearance map for multi-cell footprints.
 
-#### `public FlowFieldCache FlowFieldCache` _(Property)_
+#### `public FlowFieldCache FlowFieldCache { get; }` _(Property)_
 
 Gets the pooled LRU flow field cache shared across all squads.
 
-#### `public CrowdSimulator Simulator` _(Property)_
+#### `public CrowdSimulator Simulator { get; }` _(Property)_
 
 Gets the active crowd simulator.
 
-#### `public FlowField CurrentFlowField` _(Property)_
+#### `public FlowField CurrentFlowField { get; }` _(Property)_
 
 Gets the most recently issued flow field (used for gizmo/telemetry inspection).
 
-#### `public bool HasActiveTarget` _(Property)_
+#### `public bool HasActiveTarget { get; }` _(Property)_
 
 Gets a value indicating whether at least one flow field order has been issued.
 
-#### `public GridCoord CurrentTarget` _(Property)_
+#### `public GridCoord CurrentTarget { get; }` _(Property)_
 
 Gets the anchor coordinate of the most recently issued order.
 
-#### `public int UnitFootprintSize` _(Property)_
+#### `public int UnitFootprintSize { get; }` _(Property)_
 
 Gets the default discrete square footprint size in cells.
 
-#### `public float AgentStopRadius` _(Property)_
+#### `public float AgentStopRadius { get; }` _(Property)_
 
 Gets the stop radius around a formation slot where agents settle.
 
-#### `public int SurroundTargetAgentId` _(Property)_
+#### `public int SurroundTargetAgentId { get; }` _(Property)_
 
 Gets the identifier of the most recently targeted surround agent, or -1 if none.
 
