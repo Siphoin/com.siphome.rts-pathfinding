@@ -1,0 +1,418 @@
+import argparse
+import re
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+
+def clean_inline_ws(text: str) -> str:
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" *\r?\n *", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def xml_node_to_md(node: ET.Element | None) -> str:
+    if node is None:
+        return ""
+    parts: list[str] = []
+    if node.text:
+        parts.append(node.text)
+
+    for child in node:
+        tag = child.tag
+        if tag in ("see", "seealso"):
+            ref = child.attrib.get("cref") or child.attrib.get("langword") or child.attrib.get("href") or ""
+            ref = re.sub(r"^[A-Z]:", "", ref)
+            parts.append(f"`{ref}`")
+        elif tag in ("paramref", "typeparamref"):
+            name = child.attrib.get("name", "")
+            parts.append(f"`{name}`")
+        elif tag == "c":
+            parts.append(f"`{child.text or ''}`")
+        elif tag == "code":
+            code_text = (child.text or "").strip("\r\n")
+            parts.append(f"\n```csharp\n{code_text}\n```\n")
+        elif tag == "para":
+            inner = xml_node_to_md(child)
+            parts.append(f"\n\n{inner}\n\n")
+        else:
+            parts.append(xml_node_to_md(child))
+
+        if child.tail:
+            parts.append(child.tail)
+
+    return clean_inline_ws("".join(parts))
+
+
+def parse_xml_doc(xml_lines: list[str]) -> dict:
+    result = {
+        "summary": "",
+        "remarks": "",
+        "returns": "",
+        "value": "",
+        "example": "",
+        "inheritdoc": False,
+        "params": [],
+        "typeparams": [],
+        "exceptions": [],
+    }
+    if not xml_lines:
+        return result
+
+    raw_xml = "<doc>" + "\n".join(xml_lines) + "</doc>"
+    try:
+        root = ET.fromstring(raw_xml)
+        if root.find("inheritdoc") is not None:
+            result["inheritdoc"] = True
+
+        for key in ("summary", "remarks", "returns", "value", "example"):
+            node = root.find(key)
+            if node is not None:
+                result[key] = xml_node_to_md(node)
+
+        for p_node in root.findall("param"):
+            result["params"].append({
+                "name": p_node.attrib.get("name", ""),
+                "desc": xml_node_to_md(p_node),
+            })
+
+        for tp_node in root.findall("typeparam"):
+            result["typeparams"].append({
+                "name": tp_node.attrib.get("name", ""),
+                "desc": xml_node_to_md(tp_node),
+            })
+
+        for ex_node in root.findall("exception"):
+            cref = re.sub(r"^[A-Z]:", "", ex_node.attrib.get("cref", ""))
+            result["exceptions"].append({
+                "type": cref,
+                "desc": xml_node_to_md(ex_node),
+            })
+    except ET.ParseError:
+        joined = " ".join(xml_lines)
+        m = re.search(r"<summary>(.*?)</summary>", joined, re.DOTALL)
+        if m:
+            result["summary"] = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m.group(1))).strip()
+        elif "<inheritdoc" in joined:
+            result["inheritdoc"] = True
+
+    return result
+
+
+def parse_parameter_types(signature: str) -> dict[str, str]:
+    param_map: dict[str, str] = {}
+    open_idx = signature.find("(")
+    close_idx = signature.rfind(")")
+    if open_idx < 0 or close_idx <= open_idx + 1:
+        return param_map
+
+    param_str = signature[open_idx + 1 : close_idx]
+    parts: list[str] = []
+    depth = 0
+    current: list[str] = []
+
+    for ch in param_str:
+        if ch in "<([":
+            depth += 1
+        elif ch in ">)]":
+            depth -= 1
+
+        if ch == "," and depth == 0:
+            parts.append("".join(current).strip())
+            current.clear()
+        else:
+            current.append(ch)
+
+    if current:
+        parts.append("".join(current).strip())
+
+    for p in parts:
+        no_default = p.split("=")[0].strip()
+        tokens = no_default.split()
+        if len(tokens) >= 2:
+            p_name = tokens[-1]
+            p_type = " ".join(tokens[:-1])
+            param_map[p_name] = p_type
+
+    return param_map
+
+
+def format_member_entry(sig: str, kind: str, doc_info: dict) -> list[str]:
+    out: list[str] = [f"#### `{sig}` _({kind})_", ""]
+
+    if doc_info["summary"]:
+        out.extend([doc_info["summary"], ""])
+    elif doc_info["inheritdoc"]:
+        out.extend(["_(Inherits interface/base documentation)_", ""])
+
+    if doc_info["remarks"]:
+        out.extend([f"> **Remarks:** {doc_info['remarks']}", ""])
+
+    if kind in ("Method", "Constructor") and doc_info["params"]:
+        param_types = parse_parameter_types(sig)
+        out.append("| Parameter | Type | Description |")
+        out.append("| :--- | :--- | :--- |")
+        for p in doc_info["params"]:
+            p_type = f"`{param_types[p['name']]}`" if p["name"] in param_types else "-"
+            p_desc = p["desc"].replace("|", "\\|").replace("\n", " ")
+            out.append(f"| `{p['name']}` | {p_type} | {p_desc} |")
+        out.append("")
+
+    if doc_info["returns"]:
+        out.extend([f"- **Returns:** {doc_info['returns']}", ""])
+
+    if doc_info["value"]:
+        out.extend([f"- **Value:** {doc_info['value']}", ""])
+
+    if doc_info["exceptions"]:
+        out.append("- **Exceptions:**")
+        for ex in doc_info["exceptions"]:
+            out.append(f"  - `{ex['type']}`: {ex['desc']}")
+        out.append("")
+
+    if doc_info["example"]:
+        out.extend(["**Example:**", doc_info["example"], ""])
+
+    return out
+
+
+def strip_line_comment(line: str) -> str:
+    in_str = False
+    escape = False
+    for idx, ch in enumerate(line):
+        if escape:
+            escape = False
+            continue
+        if ch == "\\" and in_str:
+            escape = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if not in_str and ch == "/" and idx + 1 < len(line) and line[idx + 1] == "/":
+            return line[:idx]
+    return line
+
+
+def process_file(cs_file: Path, repo_root: Path) -> str:
+    lines = cs_file.read_text(encoding="utf-8-sig").splitlines()
+    xml_buffer: list[str] = []
+    namespace = ""
+    entries: list[str] = []
+    brace_depth = 0
+    type_stack: list[dict] = []
+
+    i = 0
+    while i < len(lines):
+        raw_trimmed = lines[i].strip()
+        if not raw_trimmed:
+            i += 1
+            continue
+
+        if raw_trimmed.startswith("///"):
+            xml_buffer.append(raw_trimmed[3:].strip())
+            i += 1
+            continue
+
+        if raw_trimmed.startswith("//") or raw_trimmed.startswith("#"):
+            i += 1
+            continue
+
+        trimmed = strip_line_comment(raw_trimmed).strip()
+        if not trimmed:
+            i += 1
+            continue
+
+        if trimmed.startswith("[") and trimmed.endswith("]"):
+            i += 1
+            continue
+
+        open_braces = trimmed.count("{")
+        close_braces = trimmed.count("}")
+
+        ns_match = re.match(r"^namespace\s+([\w\.]+)", trimmed)
+        if ns_match:
+            namespace = ns_match.group(1)
+            brace_depth += open_braces - close_braces
+            xml_buffer.clear()
+            i += 1
+            continue
+
+        current_type = type_stack[-1] if type_stack else None
+
+        if current_type and current_type["is_enum"] and brace_depth == current_type["member_depth"]:
+            if trimmed.startswith("}"):
+                type_stack.pop()
+                brace_depth += open_braces - close_braces
+                xml_buffer.clear()
+                i += 1
+                continue
+
+            enum_item = trimmed.rstrip(",").strip()
+            if enum_item:
+                doc_info = parse_xml_doc(xml_buffer)
+                if doc_info["summary"]:
+                    entries.append(f"- `{enum_item}` — {doc_info['summary']}")
+                else:
+                    entries.append(f"- `{enum_item}`")
+            xml_buffer.clear()
+            brace_depth += open_braces - close_braces
+            i += 1
+            continue
+
+        type_match = re.match(r"^(public|internal|private|protected)\s+.*\b(class|struct|interface|enum)\s+", trimmed)
+        if type_match:
+            is_public_type = trimmed.startswith("public ")
+            is_enum_type = re.search(r"\benum\s+", trimmed) is not None
+            is_interface_type = re.search(r"\binterface\s+", trimmed) is not None
+
+            sig_lines = [trimmed]
+            acc_open = open_braces
+            acc_close = close_braces
+
+            while acc_open == 0 and (i + 1) < len(lines):
+                i += 1
+                next_trim = strip_line_comment(lines[i].strip()).strip()
+                sig_lines.append(next_trim)
+                acc_open += next_trim.count("{")
+                acc_close += next_trim.count("}")
+
+            clean_type_sig = re.sub(r"\s+", " ", re.sub(r"\s*\{.*$", "", " ".join(sig_lines))).strip()
+            member_depth = brace_depth + (acc_open - acc_close)
+
+            if is_public_type:
+                doc_info = parse_xml_doc(xml_buffer)
+                entries.extend([f"### `{clean_type_sig}`", ""])
+                if doc_info["summary"]:
+                    entries.extend([doc_info["summary"], ""])
+                if doc_info["remarks"]:
+                    entries.extend([f"> **Remarks:** {doc_info['remarks']}", ""])
+                if doc_info["typeparams"]:
+                    entries.append("**Type Parameters:**")
+                    for tp in doc_info["typeparams"]:
+                        entries.append(f"- `{tp['name']}`: {tp['desc']}")
+                    entries.append("")
+
+            type_stack.append({
+                "is_public": is_public_type,
+                "is_enum": is_enum_type,
+                "is_interface": is_interface_type,
+                "member_depth": member_depth,
+            })
+
+            brace_depth = member_depth
+            xml_buffer.clear()
+            i += 1
+            continue
+
+        is_member_level = current_type is not None and brace_depth == current_type["member_depth"]
+        is_interface_member = (
+            is_member_level
+            and current_type["is_public"]
+            and current_type["is_interface"]
+            and not trimmed.startswith(("{", "}"))
+            and not re.match(r"^(private|internal|protected)\s+", trimmed)
+        )
+        is_public_member = is_member_level and current_type["is_public"] and trimmed.startswith("public ")
+
+        if is_public_member or is_interface_member:
+            sig_lines = [trimmed]
+            acc_open = open_braces
+            acc_close = close_braces
+
+            while not re.search(r"[\{;]|=>", sig_lines[-1]) and (i + 1) < len(lines):
+                i += 1
+                next_trim = strip_line_comment(lines[i].strip()).strip()
+                sig_lines.append(next_trim)
+                acc_open += next_trim.count("{")
+                acc_close += next_trim.count("}")
+
+            full_sig = " ".join(sig_lines)
+            doc_info = parse_xml_doc(xml_buffer)
+
+            before_body = re.sub(r"\s*\{.*$", "", full_sig)
+            before_body = re.sub(r"\s*=>.*$", "", before_body)
+            before_body = re.sub(r";.*$", "", before_body)
+            before_body = re.sub(r"\s+", " ", before_body).strip()
+            before_body = re.sub(r"\(\s+", "(", before_body)
+            before_body = re.sub(r"\s+\)", ")", before_body)
+
+            kind = "Field"
+            display_sig = before_body
+
+            if "(" in before_body and "=" not in before_body.split("(")[0]:
+                tokens_before_paren = before_body[: before_body.index("(")].strip().split()
+                if len(tokens_before_paren) == 2 and tokens_before_paren[0] == "public":
+                    kind = "Constructor"
+                else:
+                    kind = "Method"
+            elif re.search(r"\{[^}]*\b(get|set|init)\b", full_sig) or "=>" in full_sig:
+                kind = "Property"
+                acc_match = re.search(r"(\{[^}]*\})", full_sig)
+                if acc_match:
+                    accessors = re.sub(r"\s+", " ", acc_match.group(1)).strip()
+                    display_sig = f"{before_body} {accessors}"
+            else:
+                kind = "Field"
+                display_sig = re.sub(r"\s*=.*$", "", before_body).strip()
+
+            entries.extend(format_member_entry(display_sig, kind, doc_info))
+
+            if acc_open > acc_close:
+                balance = acc_open - acc_close
+                while balance > 0 and (i + 1) < len(lines):
+                    i += 1
+                    body_line = strip_line_comment(lines[i])
+                    balance += body_line.count("{") - body_line.count("}")
+
+            xml_buffer.clear()
+            i += 1
+            continue
+
+        brace_depth += open_braces - close_braces
+        while type_stack and brace_depth < type_stack[-1]["member_depth"]:
+            type_stack.pop()
+        xml_buffer.clear()
+        i += 1
+
+    if not entries:
+        return ""
+
+    rel_path = cs_file.relative_to(repo_root).as_posix()
+    section = [f"## {namespace} — `{rel_path}`", ""]
+    section.extend(entries)
+    section.extend(["---", ""])
+    return "\n".join(section)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--runtime-dir", default="Runtime")
+    parser.add_argument("--output-file", default="docs/API_REFERENCE.md")
+    args = parser.parse_args()
+
+    repo_root = Path.cwd()
+    runtime_path = repo_root / args.runtime_dir
+    output_path = repo_root / args.output_file
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    header = [
+        "# API Reference — `com.siphome.rts-pathfinding`",
+        "",
+        "_Auto-generated from XML documentation comments in `Runtime/`._",
+        "",
+    ]
+
+    sections: list[str] = []
+    for cs_file in sorted(runtime_path.rglob("*.cs")):
+        sec = process_file(cs_file, repo_root)
+        if sec:
+            sections.append(sec)
+
+    final_text = "\n".join(header) + "\n".join(sections)
+    output_path.write_text(final_text, encoding="utf-8")
+    print(f"Generated {args.output_file} ({len(final_text)} chars).")
+
+
+if __name__ == "__main__":
+    main()
